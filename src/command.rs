@@ -225,6 +225,10 @@ pub enum Command {
     OpenUrl,
     #[strum(props(desc = "Try to open the first file attachment of the selected message"))]
     OpenFile,
+    #[strum(props(
+        desc = "Play or pause the audio of the selected message, or else what was played last"
+    ))]
+    ToggleAudio,
     #[strum(props(desc = "Toggle mute for the selected channel"))]
     ToggleMuteChannel,
     #[strum(props(desc = "Toggle channel list pane visibility"))]
@@ -499,6 +503,7 @@ delete = "delete_character next"
 tab = "react"
 alt-m = "toggle_mute_channel"
 alt-l = "toggle_channel_list"
+alt-p = "toggle_audio"
 ctrl-o = "open_editor"
 
 [message_selected]

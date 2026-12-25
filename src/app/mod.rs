@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, error, warn};
 use uuid::Uuid;
 
+use crate::audio::AudioPlayer;
 use crate::config::Config;
 use crate::data::{Channel, ChannelId, Message, TypingSet};
 use crate::event::Event;
@@ -74,6 +75,7 @@ pub struct App {
     /// Written by the renderer, used to load enough messages to fill the view
     pub(crate) message_view_height: usize,
     pub(crate) images: ImageCache,
+    pub(crate) audio: AudioPlayer,
 }
 
 impl App {
@@ -102,6 +104,7 @@ impl App {
 
         let next_expiring_at = storage.next_expiring_at();
         let images = ImageCache::new(config.image_height, event_tx.clone());
+        let audio = AudioPlayer::new(event_tx.clone());
 
         let mut app = Self {
             config,
@@ -133,6 +136,7 @@ impl App {
             next_expiring_at,
             message_view_height: 0,
             images,
+            audio,
         };
 
         app.on_channel_changed();
@@ -352,7 +356,7 @@ impl App {
                     self.on_profile_name_resolved(user_id, name);
                 }
             }
-            Event::ImageLoaded => {} // redrawn after every event
+            Event::ImageLoaded | Event::AudioProgress => {} // redrawn after every event
         }
         Ok(())
     }
@@ -444,6 +448,8 @@ pub(crate) mod tests {
 
     use chrono::{DateTime, FixedOffset};
     use crossterm::event::KeyCode;
+    #[cfg(feature = "audio")]
+    use crossterm::event::{KeyEvent, KeyModifiers};
 
     use arboard::ImageData;
 
@@ -577,6 +583,49 @@ pub(crate) mod tests {
         assert_eq!(app.channel(channel_id).unwrap().unread_messages, 1);
         // the path can be corrected and sent again
         assert_eq!(app.input.data, input);
+    }
+
+    #[cfg(feature = "audio")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_play_audio_of_selected_message() {
+        let (mut app, mut events, sent_messages) = test_app().await;
+        let channel_id = app.channels().first().unwrap().id;
+        // the file does not exist, so playing it fails before a sound device is needed
+        let path = Path::new("/this/file/does/not/exist.aac");
+        app.audio
+            .set_length(path, std::time::Duration::from_secs(20));
+        let attachment = crate::signal::Attachment {
+            id: "1".to_string(),
+            content_type: "audio/aac".to_string(),
+            filename: path.to_owned(),
+            size: 42,
+        };
+        app.store_message(
+            channel_id,
+            Message::new(app.user_id, None, [], 1000, vec![attachment]),
+        );
+        let is_played = |app: &App| {
+            let line = app.audio.line(path, 80).unwrap();
+            line.contains("could not be played")
+        };
+
+        // no message is selected
+        app.on_key(KeyCode::Enter.into()).await.unwrap();
+        assert!(!is_played(&app));
+
+        app.on_pgup();
+        app.on_key(KeyCode::Enter.into()).await.unwrap();
+        assert!(matches!(events.recv().await, Some(Event::AudioProgress)));
+        assert!(is_played(&app));
+        // still selected, so that the same key pauses
+        assert!(app.selected_message().is_some());
+
+        app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT))
+            .await
+            .unwrap();
+        assert!(matches!(events.recv().await, Some(Event::AudioProgress)));
+        assert!(app.input.is_empty());
+        assert!(sent_messages.borrow().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]

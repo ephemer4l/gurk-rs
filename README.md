@@ -99,7 +99,7 @@ libraries that are not available on crates.io.
   * `alt+left`, `alt+right` Jump to previous/next word.
   * `ctrl+w / ctrl+backspace / alt+backspace` Delete last word.
   * `ctrl+u` Delete to the start of the line.
-  * `enter` *when input box empty in single-line mode* Open URL from selected message.
+  * `enter` *when input box empty in single-line mode* Open URL from selected message, or play / pause its audio.
   * `enter` *otherwise* Send message.
 * Multi-line message input
   * `enter` New line
@@ -118,6 +118,8 @@ libraries that are not available on crates.io.
   * `ctrl+k / Down` Select next channel.
   * `ctrl+p` Open / close channel selection popup.
   * `alt+m` Toggle mute for the selected channel (silences notifications; muted channels are marked with `[M]`).
+* Audio
+  * `alt+p` Play / pause audio of selected message, or what was played last.
 * Clipboard
   * `alt+y` Copy selected message to clipboard.
 * Help menu
@@ -135,6 +137,19 @@ Image attachments are shown below their message in terminals supporting a graphi
 Ghostty, WezTerm, iTerm2, Sixel), and as colored blocks elsewhere. The maximum height of an image in
 lines is configured with `image_height` in `gurk.toml` (default `10`); `image_height = 0` disables
 inline images.
+
+## Audio
+
+Voice notes and other audio attachments (AAC, MP3, Vorbis, FLAC and WAV) can be played inside gurk,
+if it was built with the `audio` feature. On Linux, building it needs the ALSA library with its
+headers, e.g. `libasound2-dev` on Debian.
+
+```shell
+cargo build --release --features audio
+```
+
+Other audio files are opened with the default application, as is every audio file without this
+feature.
 
 ## Configuration
 
@@ -206,6 +221,7 @@ edit_message
 delete_message
 open_url
 open_file
+toggle_audio
 toggle_mute_channel
 ```
 

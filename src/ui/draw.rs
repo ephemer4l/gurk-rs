@@ -21,6 +21,7 @@ use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
 use crate::app::App;
+use crate::audio::AudioPlayer;
 use crate::channels::SelectChannel;
 use crate::command::{Command, WindowMode};
 use crate::cursor::Cursor;
@@ -445,6 +446,7 @@ fn build_candidates(
         if let Some(mut lines) = message_lines(
             &names,
             msg,
+            &app.audio,
             &prefix,
             width,
             height,
@@ -603,9 +605,11 @@ fn display_message(
     colored_messages: bool,
     replace_emoji_with_names: bool,
 ) -> Option<ListItem<'static>> {
+    let audio = AudioPlayer::new(tokio::sync::mpsc::unbounded_channel().0);
     message_lines(
         names,
         msg,
+        &audio,
         prefix,
         width,
         height,
@@ -622,6 +626,7 @@ fn display_message(
 fn message_lines(
     names: &NameResolver,
     msg: &Message,
+    audio: &AudioPlayer,
     prefix: &str,
     width: usize,
     height: usize,
@@ -656,7 +661,7 @@ fn message_lines(
             text = crate::emoji::replace_emojis_with_names(&text).into_owned();
         }
         text = replace_mentions(msg, names, text);
-        add_attachments(msg, &mut text);
+        add_attachments(msg, audio, width.saturating_sub(prefix.len()), &mut text);
         add_link_previews(msg, &mut text);
         if text.is_empty() {
             return None; // no text => nothing to render
@@ -808,12 +813,16 @@ fn display_date_line(
     }
 }
 
-fn add_attachments(msg: &Message, out: &mut String) {
+fn add_attachments(msg: &Message, audio: &AudioPlayer, width: usize, out: &mut String) {
     for attachment in &msg.attachments {
         if !out.is_empty() {
             out.push('\n');
         }
         if attachment.content_type.starts_with("audio/") {
+            if let Some(line) = audio.line(&attachment.filename, width) {
+                out.push_str(&line);
+                continue;
+            }
             out.push_str("[Voice Note] ");
         }
         out.push_str(&format!("<file://{}>", attachment.filename.display()));
@@ -1237,6 +1246,38 @@ mod tests {
             )]),
         ]));
         assert_eq!(rendered, Some(expected));
+    }
+
+    #[cfg(feature = "audio")]
+    #[test]
+    fn test_display_playable_voice_note() {
+        let voice_note = test_voice_note();
+        let audio = AudioPlayer::new(tokio::sync::mpsc::unbounded_channel().0);
+        audio.set_length(&voice_note.filename, std::time::Duration::from_secs(21));
+        let msg = Message {
+            attachments: vec![voice_note],
+            ..test_message()
+        };
+        let lines = message_lines(
+            &name_resolver(),
+            &msg,
+            &audio,
+            PREFIX,
+            WIDTH,
+            HEIGHT,
+            ShowReceipt::Never,
+            None,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        // the player is not split, although it does not fit next to the name
+        let lines: Vec<_> = lines.iter().map(|line| line.to_string()).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], display_time(msg.arrived_at) + "boxdot: ");
+        let player = lines[1].trim().replace('\u{A0}', " ");
+        assert_eq!(player.trim_end(), format!("▶  {} 0:21", "─".repeat(27)));
     }
 
     #[test]

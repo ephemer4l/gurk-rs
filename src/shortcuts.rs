@@ -32,7 +32,7 @@ pub static SHORTCUTS: &[ShortCut] = &[
     },
     ShortCut {
         event: "enter, when input box empty in single-line mode",
-        description: "Open URL from selected message.",
+        description: "Open URL from selected message, or play / pause its audio.",
     },
     ShortCut {
         event: "enter, single-line mode",
@@ -93,6 +93,10 @@ pub static SHORTCUTS: &[ShortCut] = &[
     ShortCut {
         event: "alt+l",
         description: "Toggle channel list pane visibility",
+    },
+    ShortCut {
+        event: "alt+p",
+        description: "Play / pause audio of selected message, or what was played last.",
     },
     ShortCut {
         event: "alt+y",

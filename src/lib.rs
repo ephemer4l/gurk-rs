@@ -1,6 +1,7 @@
 //! Signal Messenger client for terminal
 
 pub mod app;
+pub(crate) mod audio;
 pub mod backoff;
 mod channels;
 pub mod command;

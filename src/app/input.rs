@@ -85,6 +85,11 @@ impl App {
             Command::OpenFile => {
                 self.try_open_file();
             }
+            Command::ToggleAudio => {
+                if self.try_toggle_audio().is_none() {
+                    self.audio.toggle_current();
+                }
+            }
             Command::DeleteCharacter(MoveDirection::Previous) => {
                 self.get_input().on_backspace();
             }
@@ -141,7 +146,8 @@ impl App {
                             }
                         } else {
                             // input is empty
-                            self.try_open_url_or_file();
+                            self.try_toggle_audio()
+                                .or_else(|| self.try_open_url_or_file());
                         }
                     } else if self.select_channel.is_shown
                         && let Some(channel_id) = self.select_channel.selected_channel_id().copied()
@@ -173,6 +179,22 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Plays or pauses the first playable audio attachment of the selected message.
+    ///
+    /// Does nothing if no message is selected, or if it has no such attachment. The message stays
+    /// selected, so that the same key plays and pauses.
+    fn try_toggle_audio(&mut self) -> Option<()> {
+        let message = self.selected_message()?;
+        let attachment = message
+            .attachments
+            .iter()
+            .filter(|attachment| attachment.content_type.starts_with("audio/"))
+            .find(|attachment| self.audio.is_playable(&attachment.filename))?;
+        let path = attachment.filename.clone();
+        self.audio.toggle(&path);
+        Some(())
     }
 
     fn try_open_url_or_file(&mut self) -> Option<()> {
