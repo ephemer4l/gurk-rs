@@ -443,6 +443,7 @@ pub(crate) mod tests {
     use std::rc::Rc;
 
     use chrono::{DateTime, FixedOffset};
+    use crossterm::event::KeyCode;
 
     use arboard::ImageData;
 
@@ -540,6 +541,42 @@ pub(crate) mod tests {
             }
             event => panic!("unexpected event: {event:?}"),
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_enter_on_blank_input_sends_nothing() {
+        for input in [" ", " \n\t "] {
+            let (mut app, _events, sent_messages) = test_app().await;
+            let channel_id = app.channels().first().unwrap().id;
+            app.channels.items[0].unread_messages = 1;
+            app.input.data = input.to_string();
+            app.input.on_end();
+
+            app.on_key(KeyCode::Enter.into()).await.unwrap();
+
+            assert!(sent_messages.borrow().is_empty(), "input: {input:?}");
+            assert_eq!(app.storage.messages_tail(channel_id, 10).len(), 1);
+            // nothing was sent, so nothing was read
+            assert_eq!(app.channel(channel_id).unwrap().unread_messages, 1);
+            assert!(app.input.is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_enter_on_missing_attachment_keeps_input() {
+        let (mut app, _events, sent_messages) = test_app().await;
+        let channel_id = app.channels().first().unwrap().id;
+        app.channels.items[0].unread_messages = 1;
+        let input = "file:///this/file/does/not/exist.png";
+        app.input.data = input.to_string();
+        app.input.on_end();
+
+        app.on_key(KeyCode::Enter.into()).await.unwrap();
+
+        assert!(sent_messages.borrow().is_empty());
+        assert_eq!(app.channel(channel_id).unwrap().unread_messages, 1);
+        // the path can be corrected and sent again
+        assert_eq!(app.input.data, input);
     }
 
     #[tokio::test(flavor = "multi_thread")]

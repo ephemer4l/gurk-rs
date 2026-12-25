@@ -275,10 +275,19 @@ impl App {
     }
 
     pub(super) fn send_input(&mut self, channel_id: ChannelId) {
-        let input = self.take_input();
-        let (input, attachments) = Self::extract_attachments(&input, Local::now(), || {
+        let raw_input = self.take_input();
+        let (input, attachments) = Self::extract_attachments(&raw_input, Local::now(), || {
             self.clipboard.as_mut().map(|c| c.get_image())
         });
+        if input.is_empty() && attachments.is_empty() {
+            // Nothing to send: the input was blank, or its attachments could not be read. In the
+            // latter case, or when editing, keep the input, so that it can be corrected.
+            if self.editing.is_some() || !raw_input.trim().is_empty() {
+                self.input.data = raw_input;
+                self.input.on_end();
+            }
+            return;
+        }
         let editing = self.editing.take();
         let channel = self.channel(channel_id).expect("non-existent channel");
         let quote = editing.is_none().then(|| self.selected_message()).flatten();
