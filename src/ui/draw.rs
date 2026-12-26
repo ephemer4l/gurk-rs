@@ -815,6 +815,9 @@ fn display_date_line(
 
 fn add_attachments(msg: &Message, audio: &AudioPlayer, width: usize, out: &mut String) {
     for attachment in &msg.attachments {
+        if attachment.is_sticker() {
+            continue; // the text is the emoji of the sticker
+        }
         if !out.is_empty() {
             out.push('\n');
         }
@@ -1245,6 +1248,42 @@ mod tests {
                 "                  16T12:00:00.000000+00:00.aac>",
             )]),
         ]));
+        assert_eq!(rendered, Some(expected));
+    }
+
+    #[test]
+    fn test_display_sticker_without_path() {
+        let msg = Message {
+            message: Some("<👋>".to_string()),
+            attachments: vec![Attachment {
+                content_type: "image/webp; sticker=1".to_string(),
+                ..test_attachment()
+            }],
+            ..test_message()
+        };
+        let rendered = display_message(
+            &name_resolver(),
+            &msg,
+            PREFIX,
+            WIDTH,
+            HEIGHT,
+            ShowReceipt::Never,
+            None,
+            None,
+            false,
+            false,
+        );
+
+        let expected = ListItem::new(Text::from(vec![Line::from(vec![
+            Span::styled("", Style::default().fg(Color::Yellow)),
+            Span::styled(
+                display_time(msg.arrived_at),
+                Style::default().fg(Color::Yellow),
+            ),
+            Span::styled("boxdot", Style::default().fg(Color::Green)),
+            Span::raw(": "),
+            Span::raw("<👋>"),
+        ])]));
         assert_eq!(rendered, Some(expected));
     }
 

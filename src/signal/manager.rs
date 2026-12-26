@@ -87,3 +87,27 @@ pub struct Attachment {
     pub filename: PathBuf,
     pub size: u32,
 }
+
+impl Attachment {
+    /// Parameter of the content type which marks the image of a sticker
+    ///
+    /// It is stored with the attachment, without a change of the database.
+    const STICKER_PARAM: &str = "; sticker=1";
+
+    /// Marks the image as a sticker, see [`Self::is_sticker`]
+    pub(crate) fn sticker_pointer(mut pointer: AttachmentPointer) -> AttachmentPointer {
+        let content_type = pointer
+            .content_type
+            .as_deref()
+            .and_then(|content_type| content_type.split(';').next())
+            .filter(|content_type| content_type.starts_with("image/"))
+            .unwrap_or("image/webp");
+        pointer.content_type = Some(format!("{content_type}{}", Self::STICKER_PARAM));
+        pointer
+    }
+
+    /// Whether this is the image of a sticker, and not a file that was attached
+    pub fn is_sticker(&self) -> bool {
+        self.content_type.ends_with(Self::STICKER_PARAM)
+    }
+}

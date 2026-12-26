@@ -251,4 +251,17 @@ mod tests {
             "d51e9a35.jpeg"
         );
     }
+
+    #[test]
+    fn test_save_sticker() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let digest = hex!("40b0ec4d3e3d4d3e3d4d3e3d4d3e3d4d3e3d4d3e3d4d3e3d4d3e3d4d3e3d4d3e");
+        let pointer = attachment_pointer("image/webp", &digest, None, 1_703_160_458_000);
+        let pointer = Attachment::sticker_pointer(pointer);
+
+        let attachment = save(tempdir.path(), pointer, &[42]).unwrap();
+        assert_eq!(attachment.content_type, "image/webp; sticker=1");
+        assert!(attachment.is_sticker());
+        assert_eq!(attachment.filename.extension().unwrap(), "webp");
+    }
 }

@@ -26,8 +26,6 @@ use crate::{
 };
 use crate::{app::window::MessageWindow, channels::SelectChannel};
 
-use presage::proto::data_message::Sticker;
-
 mod channel;
 mod input;
 mod message;
@@ -432,12 +430,6 @@ pub(super) fn notification_text_for_attachments(num_attachments: usize) -> Optio
         0 => None,
         1 => Some("<attachment>".into()),
         n => Some(format!("<attachments ({n})>")),
-    }
-}
-
-pub(super) fn add_emoji_from_sticker(body: &mut Option<String>, sticker: Option<Sticker>) {
-    if let Some(Sticker { emoji: Some(e), .. }) = sticker {
-        *body = Some(format!("<{e}>"));
     }
 }
 

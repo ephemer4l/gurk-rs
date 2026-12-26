@@ -6,11 +6,12 @@ use anyhow::{Context as _, anyhow};
 use itertools::Itertools;
 use presage::libsignal_service::content::{Content, ContentBody, Metadata};
 use presage::libsignal_service::protocol::ServiceId;
+use presage::proto::GroupContextV2;
+use presage::proto::data_message::{Delete, Reaction, Sticker};
 use presage::proto::sync_message::{Content as SyncContent, Read, Sent};
 use presage::proto::{
     AttachmentPointer, DataMessage, EditMessage, ReceiptMessage, SyncMessage, TypingMessage,
 };
-use presage::proto::{GroupContextV2, data_message::Delete, data_message::Reaction};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
@@ -23,9 +24,7 @@ use crate::receipt::{Receipt, ReceiptEvent};
 use crate::signal::{Attachment, GroupIdentifierBytes};
 use crate::storage::MessageId;
 
-use super::{
-    App, HandleReactionOptions, add_emoji_from_sticker, notification_text_for_attachments,
-};
+use super::{App, HandleReactionOptions, notification_text_for_attachments};
 
 impl App {
     /// Stores the `message` in the storage and updates the message window if the channel matches.
@@ -164,7 +163,7 @@ impl App {
                                 Some(DataMessage {
                                     mut body,
                                     quote,
-                                    attachments: attachment_pointers,
+                                    attachments: mut attachment_pointers,
                                     sticker,
                                     body_ranges,
                                     reaction: None,
@@ -180,7 +179,7 @@ impl App {
                 let channel_id = self.ensure_own_channel_exists();
                 self.update_channel_expire_timer(channel_id, expire_timer);
 
-                add_emoji_from_sticker(&mut body, sticker);
+                attachment_pointers.extend(self.take_sticker(&mut body, sticker));
 
                 let quote = quote.and_then(Message::from_quote).map(Box::new);
                 let body_ranges = body_ranges.into_iter().filter_map(BodyRange::from_proto);
@@ -351,7 +350,7 @@ impl App {
                                     profile_key,
                                     group_v2,
                                     quote,
-                                    attachments: attachment_pointers,
+                                    attachments: mut attachment_pointers,
                                     sticker,
                                     body_ranges,
                                     reaction: None,
@@ -394,7 +393,7 @@ impl App {
                     return Ok(());
                 };
 
-                add_emoji_from_sticker(&mut body, sticker);
+                attachment_pointers.extend(self.take_sticker(&mut body, sticker));
 
                 // Update channel's expire timer if it changed
                 self.update_channel_expire_timer(channel_id, expire_timer);
@@ -481,7 +480,7 @@ impl App {
                     timestamp: Some(timestamp),
                     profile_key,
                     quote,
-                    attachments: attachment_pointers,
+                    attachments: mut attachment_pointers,
                     sticker,
                     body_ranges,
                     expire_timer,
@@ -543,7 +542,7 @@ impl App {
                     (channel_id, from, channel_muted)
                 };
 
-                add_emoji_from_sticker(&mut body, sticker);
+                let sticker = self.take_sticker(&mut body, sticker);
 
                 // Update channel's expire timer if it changed
                 self.update_channel_expire_timer(channel_id, expire_timer);
@@ -551,6 +550,7 @@ impl App {
                 if !channel_muted {
                     self.notify_about_message(&from, body.as_deref(), attachment_pointers.len());
                 }
+                attachment_pointers.extend(sticker);
 
                 // Send "Delivered" receipt
                 self.add_receipt_event(ReceiptEvent::new(
@@ -669,7 +669,7 @@ impl App {
                         .await
                 };
 
-                add_emoji_from_sticker(&mut body, sticker);
+                self.take_sticker(&mut body, sticker);
                 let body_ranges = body_ranges.into_iter().filter_map(BodyRange::from_proto);
                 let message = Message::new(sender.raw_uuid(), body, body_ranges, timestamp, vec![]);
 
@@ -702,6 +702,22 @@ impl App {
         }
 
         Ok(())
+    }
+
+    /// Puts the emoji of the sticker into the message body, and returns the image of the sticker
+    ///
+    /// The image is shown like an image attachment. If images are disabled, it is not returned, so
+    /// that it is not downloaded.
+    fn take_sticker(
+        &self,
+        body: &mut Option<String>,
+        sticker: Option<Sticker>,
+    ) -> Option<AttachmentPointer> {
+        let Sticker { emoji, data, .. } = sticker?;
+        let emoji = emoji.filter(|emoji| !emoji.is_empty());
+        *body = Some(format!("<{}>", emoji.as_deref().unwrap_or("sticker")));
+        data.filter(|_| self.images.is_enabled())
+            .map(Attachment::sticker_pointer)
     }
 
     /// Downloads attachments in the background and adds each one to the message when done.
@@ -1569,7 +1585,7 @@ mod group_member_tests {
 
     const MASTER_KEY: GroupMasterKeyBytes = [7; 32];
 
-    fn group_content(sender: Uuid, data_message: DataMessage) -> Box<Content> {
+    pub(super) fn group_content(sender: Uuid, data_message: DataMessage) -> Box<Content> {
         let now = chrono::Utc::now();
         Box::new(Content {
             metadata: Metadata {
@@ -1597,7 +1613,7 @@ mod group_member_tests {
     }
 
     /// Creates a group channel with the user and `member` as members
-    fn add_group(app: &mut App, member: Uuid) -> ChannelId {
+    pub(super) fn add_group(app: &mut App, member: Uuid) -> ChannelId {
         let channel_id = ChannelId::from_master_key_bytes(MASTER_KEY).unwrap();
         let members = vec![app.user_id, member];
         app.store_channel(Channel {
@@ -1707,5 +1723,84 @@ mod group_member_tests {
             .message(MessageId::new(channel_id, 1000))
             .unwrap();
         assert_eq!(message.message.as_deref(), Some("hi"));
+    }
+}
+
+#[cfg(test)]
+mod sticker_tests {
+    use presage::proto::attachment_pointer::AttachmentIdentifier;
+    use tokio::sync::mpsc;
+
+    use crate::app::tests::test_app;
+    use crate::images::ImageCache;
+
+    use super::group_member_tests::{add_group, group_content};
+    use super::*;
+
+    fn sticker_message(emoji: Option<&str>, content_type: Option<&str>) -> DataMessage {
+        DataMessage {
+            sticker: Some(Sticker {
+                emoji: emoji.map(From::from),
+                data: Some(AttachmentPointer {
+                    attachment_identifier: Some(AttachmentIdentifier::CdnKey("key".to_string())),
+                    content_type: content_type.map(From::from),
+                    size: Some(42),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            timestamp: Some(1000),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_sticker_is_downloaded() {
+        for (emoji, content_type, expected_text, expected_type) in [
+            (
+                Some("👋"),
+                Some("image/png"),
+                "<👋>",
+                "image/png; sticker=1",
+            ),
+            (None, None, "<sticker>", "image/webp; sticker=1"),
+        ] {
+            let (mut app, mut events, _sent_messages) = test_app().await;
+            let member = Uuid::new_v4();
+            let message_id = MessageId::new(add_group(&mut app, member), 1000);
+
+            let message = sticker_message(emoji, content_type);
+            app.on_message(group_content(member, message))
+                .await
+                .unwrap();
+            let Some(event @ Event::AttachmentSaved { .. }) = events.recv().await else {
+                panic!("unexpected event");
+            };
+            app.handle_event(event).unwrap();
+
+            let message = app.storage.message(message_id).unwrap();
+            assert_eq!(message.message.as_deref(), Some(expected_text));
+            assert_eq!(message.attachments.len(), 1);
+            assert_eq!(message.attachments[0].content_type, expected_type);
+            assert!(message.attachments[0].is_sticker());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_sticker_is_not_downloaded_when_images_are_disabled() {
+        let (mut app, _events, _sent_messages) = test_app().await;
+        app.images = ImageCache::new(0, mpsc::unbounded_channel().0);
+        let member = Uuid::new_v4();
+        let message_id = MessageId::new(add_group(&mut app, member), 1000);
+
+        let message = sticker_message(Some("👋"), Some("image/webp"));
+        app.on_message(group_content(member, message))
+            .await
+            .unwrap();
+
+        let message = app.storage.message(message_id).unwrap();
+        assert_eq!(message.message.as_deref(), Some("<👋>"));
+        assert_eq!(message.attachment_downloads, Default::default());
+        assert!(message.attachments.is_empty());
     }
 }
