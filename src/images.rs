@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::event::Event;
-use crate::preview::{self, PreviewSize};
+use crate::preview;
 
 /// Maximum number of encoded images kept in memory
 ///
@@ -135,12 +135,8 @@ impl ImageCache {
         self.stop_threads();
         self.shared = Default::default();
         spawn_encoder(picker.clone(), self.shared.clone(), self.event_tx.clone());
-        let line_height = picker.font_size().height.into();
-        let preview_size = PreviewSize {
-            line_height,
-            max_height: line_height * u32::from(self.max_height),
-        };
-        spawn_preview_maker(preview_size, self.shared.clone(), self.event_tx.clone());
+        let max_height = u32::from(self.max_height) * u32::from(picker.font_size().height);
+        spawn_preview_maker(max_height, self.shared.clone(), self.event_tx.clone());
         self.picker = Some(picker);
     }
 
@@ -398,11 +394,11 @@ fn spawn_encoder(picker: Picker, shared: Arc<Shared>, event_tx: mpsc::UnboundedS
     });
 }
 
-/// Spawns the thread making the queued previews
+/// Spawns the thread making the queued previews, with at most `max_height` pixels
 ///
 /// The thread stops when the queue's `stop` flag is set.
 fn spawn_preview_maker(
-    size: PreviewSize,
+    max_height: u32,
     shared: Arc<Shared>,
     event_tx: mpsc::UnboundedSender<Event>,
 ) {
@@ -423,7 +419,7 @@ fn spawn_preview_maker(
             if shared.previews.lock().unwrap().contains_key(&path) {
                 continue; // queued again while it was made
             }
-            let preview = preview::make(&path, kind, size).and_then(|png| {
+            let preview = preview::make(&path, kind, max_height).and_then(|png| {
                 let dimensions = oriented_dimensions(ImageReader::new(Cursor::new(&png)))?;
                 Ok(Preview {
                     png: png.into(),

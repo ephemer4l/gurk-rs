@@ -9,11 +9,9 @@ use image::metadata::Orientation;
 use image::{Rgb, RgbImage, RgbaImage};
 use rusty_h264_decoder::Decoder;
 
-use super::PreviewSize;
+use super::renderer::MAX_WIDTH;
 
-const MAX_WIDTH: u32 = 4000;
-
-pub(super) fn render(mut file: impl Read + Seek, size: PreviewSize) -> anyhow::Result<RgbaImage> {
+pub(super) fn render(mut file: impl Read + Seek, max_height: u32) -> anyhow::Result<RgbaImage> {
     let index = read_index(&mut file)?;
     let first = FirstFrame::find(&index).context("not an MP4 video with the codec H.264")?;
     let mut data = Vec::new();
@@ -29,7 +27,7 @@ pub(super) fn render(mut file: impl Read + Seek, size: PreviewSize) -> anyhow::R
         .context("no first frame")?;
     let image = to_rgb(frame.width, frame.height, &frame.y, &frame.u, &frame.v)
         .context("incomplete first frame")?;
-    let image = crate::images::shrink(image.into(), first.orientation, MAX_WIDTH, size.max_height);
+    let image = crate::images::shrink(image.into(), first.orientation, MAX_WIDTH, max_height);
     let mut image = image.into_rgba8();
     draw_play_sign(&mut image);
     Ok(image)
@@ -241,11 +239,7 @@ mod tests {
     const VIDEO: &[u8] = include_bytes!("test_data/video.mp4");
 
     fn render(file: &[u8], max_height: u32) -> anyhow::Result<RgbaImage> {
-        let size = PreviewSize {
-            line_height: 20,
-            max_height,
-        };
-        super::render(Cursor::new(file), size)
+        super::render(Cursor::new(file), max_height)
     }
 
     #[test]

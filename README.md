@@ -140,10 +140,10 @@ protocol (Kitty, Ghostty, WezTerm, iTerm2, Sixel), and as colored blocks elsewhe
 of an image in lines is configured with `image_height` in `gurk.toml` (default `10`); `image_height =
 0` disables inline images, and only the emoji of a sticker is shown then.
 
-If gurk was built with the `previews` feature, it also shows the top of the first page of a PDF file,
-and the first frame of an MP4 video with the codec H.264. Each preview is made by a separate process
-with little time and memory, which cannot open other files or connections, because such files can
-come from anyone. The reason why a file has no preview is written to the log.
+If gurk was built with the `previews` feature, it also shows the first page of a PDF file, and the
+first frame of an MP4 video with the codec H.264. Each preview is made by a separate process with
+little time and memory, which cannot open other files or connections, because such files can come from
+anyone. The reason why a file has no preview is written to the log.
 
 ```shell
 cargo build --release --features previews

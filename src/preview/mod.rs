@@ -54,16 +54,8 @@ impl Kind {
     }
 }
 
-/// Sizes in pixels
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PreviewSize {
-    /// Height of a line in the terminal
-    pub line_height: u32,
-    pub max_height: u32,
-}
-
-/// Makes the preview of the file at `path`, as PNG
-pub(crate) fn make(path: &Path, kind: Kind, size: PreviewSize) -> anyhow::Result<Vec<u8>> {
+/// Makes the preview of the file at `path`, as PNG of at most `max_height` pixels
+pub(crate) fn make(path: &Path, kind: Kind, max_height: u32) -> anyhow::Result<Vec<u8>> {
     // on Linux, this also works if gurk was updated while it is running
     let gurk = if cfg!(target_os = "linux") {
         PathBuf::from("/proc/self/exe")
@@ -73,8 +65,7 @@ pub(crate) fn make(path: &Path, kind: Kind, size: PreviewSize) -> anyhow::Result
     let mut process = Command::new(gurk)
         .arg(RENDER_ARG)
         .arg(kind.to_string())
-        .arg(size.line_height.to_string())
-        .arg(size.max_height.to_string())
+        .arg(max_height.to_string())
         .stdin(File::open(path)?)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

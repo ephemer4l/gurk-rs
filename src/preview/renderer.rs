@@ -9,7 +9,10 @@ use anyhow::Context;
 use image::codecs::png::PngEncoder;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
-use super::{Kind, PreviewSize, RENDER_ARG, pdf, video};
+use super::{Kind, RENDER_ARG, pdf, video};
+
+/// Limit for the width of a preview in pixels
+pub(super) const MAX_WIDTH: u32 = 4000;
 
 /// Makes a preview, if this process was started for that
 ///
@@ -28,21 +31,18 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Option<anyhow::Result<()
 
 fn render(args: impl Iterator<Item = OsString>) -> anyhow::Result<()> {
     let args: Vec<String> = args.filter_map(|arg| arg.into_string().ok()).collect();
-    let [kind, line_height, max_height] = args
+    let [kind, max_height] = args
         .as_array()
-        .context("expected a kind, a line height and a maximum height")?;
+        .context("expected a kind and a maximum height")?;
     let kind = kind.parse()?;
-    let size = PreviewSize {
-        line_height: line_height.parse()?,
-        max_height: max_height.parse()?,
-    };
+    let max_height = max_height.parse()?;
 
     // not buffered, and with random access
     let file = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     limit_resources()?;
     let preview = match kind {
-        Kind::Pdf => pdf::render(file, size)?,
-        Kind::Video => video::render(file, size)?,
+        Kind::Pdf => pdf::render(file, max_height)?,
+        Kind::Video => video::render(file, max_height)?,
     };
     let mut png = Vec::new();
     preview.write_with_encoder(PngEncoder::new(&mut png))?;
@@ -83,17 +83,12 @@ mod tests {
         let run = |args: &[&str]| run(args.iter().map(OsString::from));
         assert!(run(&["gurk"]).is_none());
         assert!(run(&["gurk", "--relink"]).is_none());
-        assert!(run(&["gurk", RENDER_ARG]).unwrap().is_err());
-        assert!(run(&["gurk", RENDER_ARG, "pdf", "20"]).unwrap().is_err());
-        assert!(
-            run(&["gurk", RENDER_ARG, "zip", "20", "200"])
-                .unwrap()
-                .is_err()
-        );
-        assert!(
-            run(&["gurk", RENDER_ARG, "pdf", "x", "200"])
-                .unwrap()
-                .is_err()
-        );
+        for args in [&[][..], &["pdf"], &["zip", "200"], &["pdf", "x"]] {
+            assert!(
+                run(&[&["gurk", RENDER_ARG], args].concat())
+                    .unwrap()
+                    .is_err()
+            );
+        }
     }
 }

@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 fn render_preview(kind: &str, file: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_gurk"))
-        .args(["--render-preview", kind, "20", "64"])
+        .args(["--render-preview", kind, "64"])
         .stdin(File::open(file).unwrap())
         .output()
         .unwrap()
