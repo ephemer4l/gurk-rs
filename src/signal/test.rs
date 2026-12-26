@@ -15,7 +15,6 @@ use uuid::Uuid;
 
 use crate::data::{Channel, GroupData, Message};
 use crate::receipt::Receipt;
-use crate::util::utc_now_timestamp_msec;
 
 use super::{
     Attachment, GroupMasterKeyBytes, InstalledStickers, ProfileKeyBytes, ResolvedGroup,
@@ -89,13 +88,13 @@ impl SignalManager for SignalManagerMock {
     fn send_text(
         &self,
         _channel: &Channel,
+        timestamp: u64,
         text: String,
         quote_message: Option<&Message>,
         _edit_message_timestamp: Option<u64>,
         _attachments: Vec<(AttachmentSpec, Vec<u8>)>,
     ) -> (Message, oneshot::Receiver<anyhow::Result<()>>) {
         let message: String = crate::emoji::replace_shortcodes(&text).into_owned();
-        let timestamp = utc_now_timestamp_msec();
         let quote = quote_message.map(|message| Quote {
             id: Some(message.arrived_at),
             author_aci: Some(message.from_id.to_string()),
@@ -130,12 +129,12 @@ impl SignalManager for SignalManagerMock {
     fn send_sticker(
         &self,
         _channel: &Channel,
+        timestamp: u64,
         sticker: &Sticker,
         quote_message: Option<&Message>,
     ) -> (Message, oneshot::Receiver<anyhow::Result<()>>) {
         let text = Sticker::text(sticker.emoji.as_deref());
         let attachments = vec![sticker.image.clone()];
-        let timestamp = utc_now_timestamp_msec();
         let message = Message {
             quote: quote_message.cloned().map(Box::new),
             receipt: Receipt::Sent,

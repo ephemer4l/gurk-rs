@@ -23,10 +23,36 @@ use crate::event::Event;
 use crate::receipt::{Receipt, ReceiptEvent};
 use crate::signal::{self, Attachment, GroupIdentifierBytes};
 use crate::storage::MessageId;
+use crate::util::utc_now_timestamp_msec;
 
 use super::{App, HandleReactionOptions, notification_text_for_attachments};
 
+/// Largest difference between clocks that [`App::next_timestamp`] evens out, in milliseconds
+const MAX_CLOCK_DIFFERENCE: u64 = 24 * 60 * 60 * 1000;
+
 impl App {
+    /// Timestamp for a message that is sent to the channel now
+    ///
+    /// Messages are sorted by their timestamps, which come from the clocks of their senders. If our
+    /// clock is behind, a sent message would appear above messages that were received before it.
+    /// Therefore, it is always newer than the newest message, unless that one has an absurd
+    /// timestamp.
+    pub(super) fn next_timestamp(&self, channel_id: ChannelId) -> u64 {
+        let now = utc_now_timestamp_msec();
+        let limit = now + MAX_CLOCK_DIFFERENCE;
+        let newest = self.storage.messages_before(channel_id, limit, 1).pop();
+        let mut timestamp = newest.map_or(now, |newest| now.max(newest.arrived_at + 1));
+        // the timestamp identifies the message, also among the edits, which are stored separately
+        while self
+            .storage
+            .message(MessageId::new(channel_id, timestamp))
+            .is_some()
+        {
+            timestamp += 1;
+        }
+        timestamp
+    }
+
     /// Stores the `message` in the storage and updates the message window if the channel matches.
     ///
     /// Returns `false` if the message was dropped, e.g. because its timestamp does not fit into an
@@ -1569,6 +1595,39 @@ mod tests {
         let message = app.storage.message(message_id).unwrap();
         assert_eq!(message.attachments.len(), 1);
         assert_eq!(message.attachments[0].id, "key");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_sent_message_is_newest() {
+        const MINUTE: u64 = 60 * 1000;
+
+        let (mut app, _events, sent_messages) = test_app().await;
+        let channel_id = app.channels().first().unwrap().id;
+        let sender = Uuid::new_v4();
+        let now = utc_now_timestamp_msec();
+        let send = |app: &mut App, text: &str| {
+            app.get_input().data = text.to_owned();
+            app.send_input(channel_id);
+            sent_messages.borrow().last().unwrap().arrived_at
+        };
+
+        // the clock of the sender is ahead, or ours is behind
+        let received = Message::text(sender, now + 5 * MINUTE, "question".to_owned());
+        app.store_message(channel_id, received);
+        send(&mut app, "answer");
+        send(&mut app, "another answer");
+        let messages = app.storage.messages(channel_id);
+        let texts: Vec<_> = messages.filter_map(|message| message.message).collect();
+        assert_eq!(
+            texts,
+            ["First message", "question", "answer", "another answer"]
+        );
+
+        // but a message must not get an absurd time
+        let year = 365 * 24 * 60 * MINUTE;
+        let received = Message::text(sender, now + year, "from the future".to_owned());
+        app.store_message(channel_id, received);
+        assert!(send(&mut app, "last answer") < now + 6 * MINUTE);
     }
 }
 

@@ -113,9 +113,12 @@ impl App {
         };
         let channel_id = channel.id;
         let quote = self.selected_message();
-        let (message, response) =
-            self.signal_manager
-                .send_sticker(channel, &sticker, quote.as_deref());
+        let (message, response) = self.signal_manager.send_sticker(
+            channel,
+            self.next_timestamp(channel_id),
+            &sticker,
+            quote.as_deref(),
+        );
 
         self.await_sent_result(MessageId::new(channel_id, message.arrived_at), response);
         self.store_message(channel_id, message);

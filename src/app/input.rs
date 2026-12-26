@@ -324,6 +324,7 @@ impl App {
         let quote = editing.is_none().then(|| self.selected_message()).flatten();
         let (sent_message, response) = self.signal_manager.send_text(
             channel,
+            self.next_timestamp(channel_id),
             input,
             quote.as_deref(),
             editing.map(|id| id.arrived_at),

@@ -141,6 +141,7 @@ impl SignalManager for PresageManager {
     fn send_text(
         &self,
         channel: &Channel,
+        timestamp: u64,
         text: String,
         quote_message: Option<&Message>,
         edit_message_timestamp: Option<u64>,
@@ -148,8 +149,6 @@ impl SignalManager for PresageManager {
     ) -> (Message, oneshot::Receiver<anyhow::Result<()>>) {
         let message: String = crate::emoji::replace_shortcodes(&text).into_owned();
         let has_attachments = !attachments.is_empty();
-
-        let timestamp = utc_now_timestamp_msec();
 
         let quote = quote_message.map(to_quote);
         let quote_message = quote.clone().and_then(Message::from_quote).map(Box::new);
@@ -290,10 +289,10 @@ impl SignalManager for PresageManager {
     fn send_sticker(
         &self,
         channel: &Channel,
+        timestamp: u64,
         sticker: &Sticker,
         quote_message: Option<&Message>,
     ) -> (Message, oneshot::Receiver<anyhow::Result<()>>) {
-        let timestamp = utc_now_timestamp_msec();
         let quote = quote_message.map(to_quote);
 
         let text = Sticker::text(sticker.emoji.as_deref());

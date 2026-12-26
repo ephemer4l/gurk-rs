@@ -42,6 +42,7 @@ pub trait SignalManager {
     fn send_text(
         &self,
         channel: &Channel,
+        timestamp: u64,
         text: String,
         quote_message: Option<&Message>,
         edit_message_timestamp: Option<u64>,
@@ -51,6 +52,7 @@ pub trait SignalManager {
     fn send_sticker(
         &self,
         channel: &Channel,
+        timestamp: u64,
         sticker: &Sticker,
         quote_message: Option<&Message>,
     ) -> (Message, oneshot::Receiver<anyhow::Result<()>>);
