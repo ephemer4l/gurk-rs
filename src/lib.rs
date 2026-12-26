@@ -16,6 +16,7 @@ pub(crate) mod images;
 pub mod input;
 pub mod onboarding;
 pub mod passphrase;
+pub mod preview;
 pub mod receipt;
 pub mod shortcuts;
 pub mod signal;

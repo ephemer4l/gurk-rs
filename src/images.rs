@@ -4,11 +4,14 @@
 //! from the first frame on. Decoding, downscaling and encoding for the terminal graphics protocol
 //! detected by [`Picker`] happen in a background thread, one image at a time, and only for images
 //! that are actually on screen. Until an image is ready, a placeholder is drawn in its place.
+//!
+//! The previews of other files (see [`crate::preview`]) are shown in the same way, but another
+//! background thread makes them first. Their size is not known before.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,6 +32,7 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::event::Event;
+use crate::preview::{self, PreviewSize};
 
 /// Maximum number of encoded images kept in memory
 ///
@@ -62,10 +66,19 @@ struct Entry {
     last_used: u64,
 }
 
-/// State shared with the background thread
+/// Preview of a file that is not an image
+#[derive(Clone)]
+struct Preview {
+    png: Arc<[u8]>,
+    dimensions: (u32, u32),
+}
+
+/// State shared with the background threads
 #[derive(Default)]
 struct Shared {
     entries: Mutex<HashMap<Key, Entry>>,
+    /// Previews that were made, `None` if it was not possible
+    previews: Mutex<HashMap<PathBuf, Option<Preview>>>,
     queue: Mutex<Queue>,
     wake: Condvar,
 }
@@ -74,6 +87,8 @@ struct Shared {
 struct Queue {
     /// Images to encode, in order
     jobs: Vec<Key>,
+    /// Previews to make, in order
+    previews: Vec<(PathBuf, preview::Kind)>,
     stop: bool,
 }
 
@@ -88,6 +103,8 @@ pub struct ImageCache {
     frame: u64,
     /// Images drawn in the current frame that are not encoded yet
     wanted: Vec<Key>,
+    /// Previews needed in the current frame that are not made yet
+    wanted_previews: RefCell<Vec<(PathBuf, preview::Kind)>>,
     /// Ids of Kitty images to delete from the terminal
     kitty_deletes: Vec<u32>,
     event_tx: mpsc::UnboundedSender<Event>,
@@ -102,6 +119,7 @@ impl ImageCache {
             shared: Default::default(),
             frame: 1,
             wanted: Vec::new(),
+            wanted_previews: Default::default(),
             kitty_deletes: Vec::new(),
             event_tx,
         }
@@ -114,9 +132,15 @@ impl ImageCache {
     /// Enables rendering with the protocol and font size detected by `picker`
     pub fn set_picker(&mut self, picker: Picker) {
         self.clear_encoded();
-        self.stop_encoder();
+        self.stop_threads();
         self.shared = Default::default();
         spawn_encoder(picker.clone(), self.shared.clone(), self.event_tx.clone());
+        let line_height = picker.font_size().height.into();
+        let preview_size = PreviewSize {
+            line_height,
+            max_height: line_height * u32::from(self.max_height),
+        };
+        spawn_preview_maker(preview_size, self.shared.clone(), self.event_tx.clone());
         self.picker = Some(picker);
     }
 
@@ -125,11 +149,7 @@ impl ImageCache {
     /// The size is computed from the image header; the first call for a path reads it from disk.
     /// Returns `None` if images are disabled or the image cannot be read.
     pub fn size(&self, path: &Path, max_width: u16, available_height: u16) -> Option<Size> {
-        let font_size = self.picker.as_ref()?.font_size();
-        let max_height = self.max_height.min(available_height);
-        if max_width == 0 || max_height == 0 || font_size.width == 0 || font_size.height == 0 {
-            return None;
-        }
+        let (font_size, max) = self.limits(max_width, available_height)?;
         let (width, height) = *self
             .dimensions
             .borrow_mut()
@@ -150,12 +170,36 @@ impl ImageCache {
                 }
             })
             .as_ref()?;
-        Some(fit_cells(
-            width,
-            height,
-            font_size,
-            Size::new(max_width, max_height),
-        ))
+        Some(fit_cells(width, height, font_size, max))
+    }
+
+    /// Like [`Self::size`], for the preview of the file at `path`, which is not an image
+    ///
+    /// Returns `None` until the preview is made. Then an [`Event::ImageLoaded`] is sent.
+    pub fn preview_size(
+        &self,
+        path: &Path,
+        kind: preview::Kind,
+        max_width: u16,
+        available_height: u16,
+    ) -> Option<Size> {
+        let (font_size, max) = self.limits(max_width, available_height)?;
+        let previews = self.shared.previews.lock().unwrap();
+        let Some(preview) = previews.get(path) else {
+            let mut wanted = self.wanted_previews.borrow_mut();
+            wanted.push((path.to_owned(), kind));
+            return None;
+        };
+        let (width, height) = preview.as_ref()?.dimensions;
+        Some(fit_cells(width, height, font_size, max))
+    }
+
+    /// Font size, and the maximum size of an image in cells; `None` if no image can be shown
+    fn limits(&self, max_width: u16, available_height: u16) -> Option<(FontSize, Size)> {
+        let font_size = self.picker.as_ref()?.font_size();
+        let max = Size::new(max_width, self.max_height.min(available_height));
+        let is_empty = [max.width, max.height, font_size.width, font_size.height].contains(&0);
+        (!is_empty).then_some((font_size, max))
     }
 
     /// Renders the image at `path` with the `size` returned by [`Self::size`] into `area`
@@ -220,8 +264,9 @@ impl ImageCache {
         {
             let mut queue = self.shared.queue.lock().unwrap();
             queue.jobs = std::mem::take(&mut self.wanted);
+            queue.previews = self.wanted_previews.take();
         }
-        self.shared.wake.notify_one();
+        self.shared.wake.notify_all();
 
         let mut entries = self.shared.entries.lock().unwrap();
         if MAX_ENTRIES < entries.len() {
@@ -277,9 +322,9 @@ impl ImageCache {
             .collect()
     }
 
-    fn stop_encoder(&self) {
+    fn stop_threads(&self) {
         self.shared.queue.lock().unwrap().stop = true;
-        self.shared.wake.notify_one();
+        self.shared.wake.notify_all();
     }
 
     #[cfg(test)]
@@ -290,7 +335,7 @@ impl ImageCache {
 
 impl Drop for ImageCache {
     fn drop(&mut self) {
-        self.stop_encoder();
+        self.stop_threads();
     }
 }
 
@@ -325,26 +370,70 @@ fn spawn_encoder(picker: Picker, shared: Arc<Shared>, event_tx: mpsc::UnboundedS
             }
 
             let (path, size) = &key;
+            let preview = shared.previews.lock().unwrap().get(path).cloned();
+            let png = preview.flatten().map(|preview| preview.png);
             let kitty_id = (picker.protocol_type() == ProtocolType::Kitty).then(|| {
                 next_kitty_id = next_kitty_id.wrapping_add(1).max(1);
                 next_kitty_id
             });
             // the input is any file a contact sent: a panicking decoder must only fail this image
-            let state =
-                match catch_unwind(AssertUnwindSafe(|| encode(&picker, path, *size, kitty_id))) {
-                    Ok(Ok(protocol)) => State::Ready { protocol, kitty_id },
-                    Ok(Err(error)) => {
-                        warn!(path = %path.display(), %error, "failed to load image");
-                        State::Failed
-                    }
-                    Err(_) => {
-                        warn!(path = %path.display(), "panicked while loading image");
-                        State::Failed
-                    }
-                };
+            let state = match catch_unwind(AssertUnwindSafe(|| {
+                encode(&picker, path, png.as_deref(), *size, kitty_id)
+            })) {
+                Ok(Ok(protocol)) => State::Ready { protocol, kitty_id },
+                Ok(Err(error)) => {
+                    warn!(path = %path.display(), %error, "failed to load image");
+                    State::Failed
+                }
+                Err(_) => {
+                    warn!(path = %path.display(), "panicked while loading image");
+                    State::Failed
+                }
+            };
             if let Some(entry) = shared.entries.lock().unwrap().get_mut(&key) {
                 entry.state = state;
             }
+            let _ = event_tx.send(Event::ImageLoaded);
+        }
+    });
+}
+
+/// Spawns the thread making the queued previews
+///
+/// The thread stops when the queue's `stop` flag is set.
+fn spawn_preview_maker(
+    size: PreviewSize,
+    shared: Arc<Shared>,
+    event_tx: mpsc::UnboundedSender<Event>,
+) {
+    std::thread::spawn(move || {
+        loop {
+            let (path, kind) = {
+                let mut queue = shared.queue.lock().unwrap();
+                loop {
+                    if queue.stop {
+                        return;
+                    }
+                    if !queue.previews.is_empty() {
+                        break queue.previews.remove(0);
+                    }
+                    queue = shared.wake.wait(queue).unwrap();
+                }
+            };
+            if shared.previews.lock().unwrap().contains_key(&path) {
+                continue; // queued again while it was made
+            }
+            let preview = preview::make(&path, kind, size).and_then(|png| {
+                let dimensions = oriented_dimensions(ImageReader::new(Cursor::new(&png)))?;
+                Ok(Preview {
+                    png: png.into(),
+                    dimensions,
+                })
+            });
+            if let Err(error) = &preview {
+                warn!(path = %path.display(), "no preview: {error:#}");
+            }
+            shared.previews.lock().unwrap().insert(path, preview.ok());
             let _ = event_tx.send(Event::ImageLoaded);
         }
     });
@@ -360,10 +449,11 @@ fn initial_kitty_id() -> u32 {
     nanos ^ std::process::id().rotate_left(16)
 }
 
-/// Decodes the image at `path` and encodes it to fill `size` cells
+/// Decodes the image at `path`, or its preview `png`, and encodes it to fill `size` cells
 fn encode(
     picker: &Picker,
     path: &Path,
+    png: Option<&[u8]>,
     size: Size,
     kitty_id: Option<u32>,
 ) -> anyhow::Result<Protocol> {
@@ -374,7 +464,10 @@ fn encode(
     if path.ends_with("panic.png") {
         panic!("decoder panicked");
     }
-    let image = decode(path, width_px, height_px)?;
+    let image = match png {
+        Some(png) => decode(ImageReader::new(Cursor::new(png)), width_px, height_px)?,
+        None => decode(ImageReader::open(path)?, width_px, height_px)?,
+    };
     // pad to whole cells, as the protocols expect
     let image = Resize::Fit(None).resize(&image, font_size, size, None);
     let protocol = match kitty_id {
@@ -395,14 +488,26 @@ fn encode(
     Ok(protocol)
 }
 
-/// Decodes the image at `path`, shrinks it to fit `max_width` x `max_height` pixels and applies
-/// its EXIF orientation
-fn decode(path: &Path, max_width: u32, max_height: u32) -> anyhow::Result<DynamicImage> {
-    let mut decoder = ImageReader::open(path)?
-        .with_guessed_format()?
-        .into_decoder()?;
+/// Decodes the image, shrinks it to fit `max_width` x `max_height` pixels and applies its EXIF
+/// orientation
+fn decode<R: BufRead + Seek>(
+    reader: ImageReader<R>,
+    max_width: u32,
+    max_height: u32,
+) -> anyhow::Result<DynamicImage> {
+    let mut decoder = reader.with_guessed_format()?.into_decoder()?;
     let orientation = decoder.orientation()?;
     let image = DynamicImage::from_decoder(decoder)?;
+    Ok(shrink(image, orientation, max_width, max_height))
+}
+
+/// Shrinks the image to fit `max_width` x `max_height` pixels and applies the orientation
+pub(crate) fn shrink(
+    image: DynamicImage,
+    orientation: Orientation,
+    max_width: u32,
+    max_height: u32,
+) -> DynamicImage {
     // rotate the thumbnail rather than the full image, which can be large
     let (max_width, max_height) = if swaps_axes(orientation) {
         (max_height, max_width)
@@ -415,7 +520,7 @@ fn decode(path: &Path, max_width: u32, max_height: u32) -> anyhow::Result<Dynami
         image
     };
     image.apply_orientation(orientation);
-    Ok(image)
+    image
 }
 
 /// Pixel size of the image at `path`, as displayed (with its EXIF orientation applied)
@@ -440,9 +545,7 @@ fn read_dimensions(path: &Path) -> anyhow::Result<(u32, u32)> {
     }
 }
 
-fn oriented_dimensions<R: std::io::BufRead + std::io::Seek>(
-    reader: ImageReader<R>,
-) -> anyhow::Result<(u32, u32)> {
+fn oriented_dimensions<R: BufRead + Seek>(reader: ImageReader<R>) -> anyhow::Result<(u32, u32)> {
     let mut decoder = reader.with_guessed_format()?.into_decoder()?;
     let (width, height) = decoder.dimensions();
     if swaps_axes(decoder.orientation()?) {

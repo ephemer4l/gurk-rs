@@ -3,5 +3,5 @@ ignore-files = true
 ignore-hidden = false
 
 [default]
-extend-ignore-re = ["ACI", "Aci", "aci", "ratatui"]
+extend-ignore-re = ["ACI", "Aci", "aci", "ratatui", "trak"]
 check-filename = true

@@ -26,6 +26,7 @@ use crate::channels::SelectChannel;
 use crate::command::{Command, WindowMode};
 use crate::cursor::Cursor;
 use crate::data::{AssociatedValue, Message};
+use crate::preview;
 use crate::receipt::{Receipt, ReceiptEvent};
 use crate::signal::Sticker;
 use crate::storage::MessageId;
@@ -571,7 +572,7 @@ struct ImagePlacement {
     size: ratatui::layout::Size,
 }
 
-/// Appends empty rows for the inline images of the message's image attachments
+/// Appends empty rows for the inline images and previews of the message's attachments
 fn add_image_rows(
     app: &App,
     msg: &Message,
@@ -586,18 +587,21 @@ fn add_image_rows(
     }
     let max_width = width.saturating_sub(prefix_width) as u16;
     for attachment in &msg.attachments {
-        if !attachment.content_type.starts_with("image/") {
-            continue;
-        }
+        let path = &attachment.filename;
         let available_height = height.saturating_sub(lines.len()) as u16;
-        let Some(size) = app
-            .images
-            .size(&attachment.filename, max_width, available_height)
-        else {
+        let size = if attachment.content_type.starts_with("image/") {
+            app.images.size(path, max_width, available_height)
+        } else if let Some(kind) = preview::Kind::of(attachment) {
+            app.images
+                .preview_size(path, kind, max_width, available_height)
+        } else {
+            None
+        };
+        let Some(size) = size else {
             continue;
         };
         placements.push(ImagePlacement {
-            path: attachment.filename.clone(),
+            path: path.clone(),
             row: lines.len(),
             column: prefix_width as u16,
             size,

@@ -1,4 +1,4 @@
-# Releases this fork: every push to main is tested, built with audio for x86-64 Linux with musl and
+# Releases this fork: every push to main is tested, built with audio and previews for x86-64 Linux with musl and
 # published as v<version of gurk>-fork.<number>. This includes syncing the fork with upstream. The
 # workflow in publish.yml is the one of upstream; it runs for version tags that are pushed by hand.
 #
@@ -51,7 +51,7 @@ jobs:
           sed -i "0,/^version = .*/s//version = \"$version\"/" Cargo.toml
           cargo update --workspace
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - run: cargo test --locked --features audio
+      - run: cargo test --locked --features audio,previews
       # Zig comes with a C compiler and a linker for musl.
       - name: install zig
         run: |
@@ -79,7 +79,7 @@ jobs:
           PKG_CONFIG_ALLOW_CROSS: 1
           PKG_CONFIG_LIBDIR: ${{ runner.temp }}/alsa
           RUSTFLAGS: -Ctarget-feature=-crt-static
-        run: cargo zigbuild --locked --release --features audio --target "$TARGET"
+        run: cargo zigbuild --locked --release --features audio,previews --target "$TARGET"
       - name: archive
         run: |
           gurk="target/$TARGET/release/gurk"

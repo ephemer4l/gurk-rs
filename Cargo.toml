@@ -37,6 +37,8 @@ debug = true
 # Play audio attachments; needs ALSA on Linux
 audio = ["dep:alsa", "dep:rodio", "dep:symphonia"]
 dev = ["prost", "base64", "serde_json"]
+# Show previews of PDF files and videos; for Unix only
+previews = ["dep:hayro", "dep:rustix", "dep:rusty_h264-decoder"]
 
 [dependencies]
 presage = { git = "https://github.com/whisperfish/presage", rev = "10d41fc421f33523a1d5a589812dcbaf0c399dcf", default-features = false }
@@ -56,6 +58,13 @@ symphonia = { version = "0.5.5", default-features = false, features = [
     "pcm",
     "vorbis",
     "wav",
+], optional = true }
+
+# previews feature dependencies
+hayro = { version = "0.10.0", optional = true }
+rustix = { version = "1.1.4", features = ["process"], optional = true }
+rusty_h264-decoder = { version = "1.0.0", default-features = false, features = [
+    "std",
 ], optional = true }
 
 # dev feature dependenciestoml

@@ -75,6 +75,11 @@ struct Args {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(feature = "previews")]
+    if let Some(result) = gurk::preview::run_renderer(std::env::args_os()) {
+        return result;
+    }
+
     let mut args = Args::parse();
 
     let _guard = if args.verbosity {
