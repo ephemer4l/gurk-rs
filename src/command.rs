@@ -229,6 +229,8 @@ pub enum Command {
         desc = "Play or pause the audio of the selected message, or else what was played last"
     ))]
     ToggleAudio,
+    #[strum(props(desc = "Open or close the stickers"))]
+    ToggleStickers,
     #[strum(props(desc = "Toggle mute for the selected channel"))]
     ToggleMuteChannel,
     #[strum(props(desc = "Toggle channel list pane visibility"))]
@@ -504,6 +506,7 @@ tab = "react"
 alt-m = "toggle_mute_channel"
 alt-l = "toggle_channel_list"
 alt-p = "toggle_audio"
+alt-s = "toggle_stickers"
 ctrl-o = "open_editor"
 
 [message_selected]

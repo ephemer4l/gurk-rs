@@ -426,6 +426,7 @@ impl App {
 
     /// Reset dwell tracking when channel selection changes
     pub fn on_channel_changed(&mut self) {
+        self.stickers.close();
         let Some(channel) = self.channels.selected_item() else {
             return;
         };

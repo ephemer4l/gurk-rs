@@ -18,6 +18,7 @@ use crate::images::ImageCache;
 use crate::input::Input;
 use crate::receipt::ReceiptHandler;
 use crate::signal::SignalManager;
+use crate::stickers::StickerPicker;
 use crate::storage::{MessageId, Storage};
 use crate::util::StatefulList;
 use crate::{
@@ -29,6 +30,7 @@ use crate::{app::window::MessageWindow, channels::SelectChannel};
 mod channel;
 mod input;
 mod message;
+mod sticker;
 mod window;
 
 pub struct App {
@@ -74,6 +76,7 @@ pub struct App {
     pub(crate) message_view_height: usize,
     pub(crate) images: ImageCache,
     pub(crate) audio: AudioPlayer,
+    pub(crate) stickers: StickerPicker,
 }
 
 impl App {
@@ -135,6 +138,7 @@ impl App {
             message_view_height: 0,
             images,
             audio,
+            stickers: Default::default(),
         };
 
         app.on_channel_changed();
@@ -162,6 +166,8 @@ impl App {
     pub fn get_input(&mut self) -> &mut Input {
         if self.select_channel.is_shown {
             &mut self.select_channel.input
+        } else if self.stickers.is_shown {
+            &mut self.stickers.input
         } else {
             &mut self.input
         }
@@ -355,6 +361,7 @@ impl App {
                 }
             }
             Event::ImageLoaded | Event::AudioProgress => {} // redrawn after every event
+            Event::StickerPackLoaded(result) => self.on_sticker_pack_loaded(result),
         }
         Ok(())
     }
@@ -457,10 +464,19 @@ pub(crate) mod tests {
         mpsc::UnboundedReceiver<Event>,
         Rc<RefCell<Vec<Message>>>,
     ) {
+        test_app_with(SignalManagerMock::new()).await
+    }
+
+    pub(crate) async fn test_app_with(
+        signal_manager: SignalManagerMock,
+    ) -> (
+        App,
+        mpsc::UnboundedReceiver<Event>,
+        Rc<RefCell<Vec<Message>>>,
+    ) {
         let url = "sqlite::memory:".parse().unwrap();
         let mut storage = SqliteStorage::open_unencrypted(&url).await.unwrap();
 
-        let signal_manager = SignalManagerMock::new();
         let sent_messages = signal_manager.sent_messages.clone();
 
         let channel_id = ChannelId::User(Uuid::new_v4());

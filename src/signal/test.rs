@@ -17,12 +17,16 @@ use crate::data::{Channel, GroupData, Message};
 use crate::receipt::Receipt;
 use crate::util::utc_now_timestamp_msec;
 
-use super::{Attachment, GroupMasterKeyBytes, ProfileKeyBytes, ResolvedGroup, SignalManager};
+use super::{
+    Attachment, GroupMasterKeyBytes, InstalledStickers, ProfileKeyBytes, ResolvedGroup,
+    SignalManager, Sticker, StickerPack,
+};
 
 /// Signal manager mock which does not send any messages.
 pub struct SignalManagerMock {
     user_id: Uuid,
     pub sent_messages: Rc<RefCell<Vec<Message>>>,
+    pub sticker_packs: Rc<RefCell<Vec<StickerPack>>>,
 }
 
 impl SignalManagerMock {
@@ -30,6 +34,7 @@ impl SignalManagerMock {
         Self {
             user_id: Uuid::nil(),
             sent_messages: Default::default(),
+            sticker_packs: Default::default(),
         }
     }
 }
@@ -122,6 +127,41 @@ impl SignalManager for SignalManagerMock {
         (message, rx)
     }
 
+    fn send_sticker(
+        &self,
+        _channel: &Channel,
+        sticker: &Sticker,
+        quote_message: Option<&Message>,
+    ) -> (Message, oneshot::Receiver<anyhow::Result<()>>) {
+        let text = Sticker::text(sticker.emoji.as_deref());
+        let attachments = vec![sticker.image.clone()];
+        let timestamp = utc_now_timestamp_msec();
+        let message = Message {
+            quote: quote_message.cloned().map(Box::new),
+            receipt: Receipt::Sent,
+            ..Message::new(self.user_id(), Some(text), [], timestamp, attachments)
+        };
+        self.sent_messages.borrow_mut().push(message.clone());
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Ok(()));
+        (message, rx)
+    }
+
+    fn load_sticker_pack(
+        &self,
+        known: Vec<Vec<u8>>,
+    ) -> oneshot::Receiver<anyhow::Result<InstalledStickers>> {
+        let (tx, rx) = oneshot::channel();
+        let packs = self.sticker_packs.borrow();
+        let _ = tx.send(Ok(InstalledStickers {
+            ids: packs.iter().map(|pack| pack.id.clone()).collect(),
+            new_pack: packs.iter().find(|pack| !known.contains(&pack.id)).cloned(),
+        }));
+        rx
+    }
+
+    fn request_sticker_packs(&self) {}
+
     fn send_reaction(&self, _channel: &Channel, _message: &Message, _emoji: String, _remove: bool) {
     }
 
@@ -157,6 +197,7 @@ impl SignalManager for SignalManagerMock {
         Box::new(Self {
             user_id: self.user_id,
             sent_messages: self.sent_messages.clone(),
+            sticker_packs: self.sticker_packs.clone(),
         })
     }
 

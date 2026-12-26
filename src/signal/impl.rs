@@ -13,6 +13,7 @@ use presage::model::groups::Group;
 use presage::proto::data_message::{Delete, Quote, Reaction};
 use presage::proto::{
     AttachmentPointer, DataMessage, EditMessage, GroupContextV2, ReceiptMessage, SyncMessage,
+    sync_message,
 };
 use presage::store::ContentsStore;
 use presage::{
@@ -31,8 +32,8 @@ use crate::receipt::Receipt;
 use crate::util::utc_now_timestamp_msec;
 
 use super::{
-    Attachment, GroupMasterKeyBytes, LocalPool, ProfileKeyBytes, ResolvedGroup, SignalManager,
-    attachment,
+    Attachment, GroupMasterKeyBytes, InstalledStickers, LocalPool, ProfileKeyBytes, ResolvedGroup,
+    SignalManager, Sticker, attachment, sticker,
 };
 
 pub(super) struct PresageManager {
@@ -150,14 +151,7 @@ impl SignalManager for PresageManager {
 
         let timestamp = utc_now_timestamp_msec();
 
-        let quote = quote_message.map(|message| Quote {
-            id: Some(message.arrived_at),
-            author_aci: None,
-            text: message.message.clone(),
-            body_ranges: message.body_ranges.iter().map(From::from).collect(),
-            author_aci_binary: Some(message.from_id.as_bytes().to_vec()),
-            ..Default::default()
-        });
+        let quote = quote_message.map(to_quote);
         let quote_message = quote.clone().and_then(Message::from_quote).map(Box::new);
 
         let mut data_message = DataMessage {
@@ -291,6 +285,91 @@ impl SignalManager for PresageManager {
             link_previews: Default::default(),
         };
         (message, response)
+    }
+
+    fn send_sticker(
+        &self,
+        channel: &Channel,
+        sticker: &Sticker,
+        quote_message: Option<&Message>,
+    ) -> (Message, oneshot::Receiver<anyhow::Result<()>>) {
+        let timestamp = utc_now_timestamp_msec();
+        let quote = quote_message.map(to_quote);
+
+        let text = Sticker::text(sticker.emoji.as_deref());
+        let attachments = vec![sticker.image.clone()];
+        let message = Message {
+            quote: quote.clone().and_then(Message::from_quote).map(Box::new),
+            receipt: Receipt::Sent,
+            expire_timer: channel.expire_timer,
+            expires_at: channel
+                .expire_timer
+                .filter(|&t| t > 0)
+                .map(|t| timestamp + u64::from(t) * 1000),
+            ..Message::new(self.user_id(), Some(text), [], timestamp, attachments)
+        };
+
+        let channel_id = channel.id;
+        let group_data = channel.group_data.as_ref();
+        let data_message = DataMessage {
+            quote,
+            expire_timer: channel.expire_timer,
+            group_v2: group_data
+                .filter(|_| matches!(channel_id, ChannelId::Group(_)))
+                .map(|group_data| GroupContextV2 {
+                    master_key: Some(group_data.master_key_bytes.to_vec()),
+                    revision: Some(group_data.revision),
+                    ..Default::default()
+                }),
+            ..Default::default()
+        };
+
+        let (response_tx, response) = oneshot::channel();
+        let manager = self.manager.clone();
+        let sticker = sticker.clone();
+        self.local_pool.spawn(move || async move {
+            let result = sticker::send(manager, channel_id, sticker, data_message, timestamp).await;
+            if let Err(error) = &result {
+                error!(%error, "failed to send sticker");
+            }
+            let _ = response_tx.send(result);
+        });
+        (message, response)
+    }
+
+    fn load_sticker_pack(
+        &self,
+        known: Vec<Vec<u8>>,
+    ) -> oneshot::Receiver<anyhow::Result<InstalledStickers>> {
+        let (tx, rx) = oneshot::channel();
+        let manager = self.manager.clone();
+        let data_dir = self.data_dir.clone();
+        self.local_pool.spawn(move || async move {
+            let _ = tx.send(sticker::load_pack(manager.store(), &data_dir, &known).await);
+        });
+        rx
+    }
+
+    fn request_sticker_packs(&self) {
+        // the primary device answers to this with the packs, too
+        let request = sync_message::Request {
+            r#type: Some(sync_message::request::Type::Configuration.into()),
+        };
+        let sync_message = SyncMessage {
+            content: Some(sync_message::Content::Request(request)),
+            ..Default::default()
+        };
+        let user_id = self.user_id();
+        let mut manager = self.manager.clone();
+        self.local_pool.spawn(move || async move {
+            let timestamp = utc_now_timestamp_msec();
+            if let Err(error) = manager
+                .send_message(ServiceId::Aci(user_id.into()), sync_message, timestamp)
+                .await
+            {
+                error!(%error, "failed to request sticker packs");
+            }
+        });
     }
 
     fn send_reaction(&self, channel: &Channel, message: &Message, emoji: String, remove: bool) {
@@ -532,6 +611,17 @@ fn channel_to_conversation_id(channel: &Channel) -> presage::proto::Conversation
     };
     presage::proto::ConversationIdentifier {
         identifier: Some(identifier),
+    }
+}
+
+fn to_quote(message: &Message) -> Quote {
+    Quote {
+        id: Some(message.arrived_at),
+        author_aci: None,
+        text: message.message.clone(),
+        body_ranges: message.body_ranges.iter().map(From::from).collect(),
+        author_aci_binary: Some(message.from_id.as_bytes().to_vec()),
+        ..Default::default()
     }
 }
 

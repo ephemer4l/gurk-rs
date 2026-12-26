@@ -95,6 +95,10 @@ pub static SHORTCUTS: &[ShortCut] = &[
         description: "Toggle channel list pane visibility",
     },
     ShortCut {
+        event: "alt+s",
+        description: "Send a sticker.",
+    },
+    ShortCut {
         event: "alt+p",
         description: "Play / pause audio of selected message, or what was played last.",
     },

@@ -21,7 +21,7 @@ use crate::data::{
 };
 use crate::event::Event;
 use crate::receipt::{Receipt, ReceiptEvent};
-use crate::signal::{Attachment, GroupIdentifierBytes};
+use crate::signal::{self, Attachment, GroupIdentifierBytes};
 use crate::storage::MessageId;
 
 use super::{App, HandleReactionOptions, notification_text_for_attachments};
@@ -714,8 +714,7 @@ impl App {
         sticker: Option<Sticker>,
     ) -> Option<AttachmentPointer> {
         let Sticker { emoji, data, .. } = sticker?;
-        let emoji = emoji.filter(|emoji| !emoji.is_empty());
-        *body = Some(format!("<{}>", emoji.as_deref().unwrap_or("sticker")));
+        *body = Some(signal::Sticker::text(emoji.as_deref()));
         data.filter(|_| self.images.is_enabled())
             .map(Attachment::sticker_pointer)
     }

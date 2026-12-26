@@ -48,6 +48,25 @@ pub trait SignalManager {
         attachments: Vec<(AttachmentSpec, Vec<u8>)>,
     ) -> (Message, oneshot::Receiver<anyhow::Result<()>>);
 
+    fn send_sticker(
+        &self,
+        channel: &Channel,
+        sticker: &Sticker,
+        quote_message: Option<&Message>,
+    ) -> (Message, oneshot::Receiver<anyhow::Result<()>>);
+
+    /// Loads one of the installed sticker packs that are not among the `known` ones, in the
+    /// background.
+    fn load_sticker_pack(
+        &self,
+        known: Vec<Vec<u8>>,
+    ) -> oneshot::Receiver<anyhow::Result<InstalledStickers>>;
+
+    /// Asks the primary device for the sticker packs that are installed there.
+    ///
+    /// They are downloaded and installed when the answer is received.
+    fn request_sticker_packs(&self);
+
     fn send_reaction(&self, channel: &Channel, message: &Message, emoji: String, remove: bool);
 
     fn send_delete(&self, channel: &Channel, target_sent_timestamp: u64);
@@ -79,6 +98,41 @@ pub struct ResolvedGroup {
     pub profile_keys: Vec<ProfileKeyBytes>,
 }
 
+/// The installed sticker packs
+#[derive(Debug, Default)]
+pub struct InstalledStickers {
+    /// Ids of all packs
+    pub ids: Vec<Vec<u8>>,
+    /// One of the packs that were not known, `None` if there are no more
+    pub new_pack: Option<StickerPack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StickerPack {
+    pub id: Vec<u8>,
+    pub title: String,
+    pub stickers: Vec<Sticker>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sticker {
+    pub pack_id: Vec<u8>,
+    pub pack_key: Vec<u8>,
+    /// Id within the pack
+    pub id: u32,
+    pub emoji: Option<String>,
+    /// The image, as it is attached to a message with the sticker
+    pub image: Attachment,
+}
+
+impl Sticker {
+    /// Text of a message with a sticker
+    pub(crate) fn text(emoji: Option<&str>) -> String {
+        let emoji = emoji.filter(|emoji| !emoji.is_empty());
+        format!("<{}>", emoji.unwrap_or("sticker"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
@@ -96,14 +150,16 @@ impl Attachment {
 
     /// Marks the image as a sticker, see [`Self::is_sticker`]
     pub(crate) fn sticker_pointer(mut pointer: AttachmentPointer) -> AttachmentPointer {
-        let content_type = pointer
-            .content_type
-            .as_deref()
+        pointer.content_type = Some(Self::sticker_content_type(pointer.content_type.as_deref()));
+        pointer
+    }
+
+    pub(crate) fn sticker_content_type(content_type: Option<&str>) -> String {
+        let content_type = content_type
             .and_then(|content_type| content_type.split(';').next())
             .filter(|content_type| content_type.starts_with("image/"))
             .unwrap_or("image/webp");
-        pointer.content_type = Some(format!("{content_type}{}", Self::STICKER_PARAM));
-        pointer
+        format!("{content_type}{}", Self::STICKER_PARAM)
     }
 
     /// Whether this is the image of a sticker, and not a file that was attached

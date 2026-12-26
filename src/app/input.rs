@@ -10,6 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use image::codecs::png::PngEncoder;
 use image::{ImageBuffer, ImageEncoder, Rgba};
 use presage::libsignal_service::sender::AttachmentSpec;
+use tokio::sync::oneshot;
 use tracing::{error, info};
 
 use crate::command::{
@@ -111,6 +112,7 @@ impl App {
                 // TODO: prevent overscrolling
                 self.help_scroll.0 += 1
             }
+            Command::ToggleStickers => self.toggle_sticker_picker(),
             Command::ToggleMuteChannel => self.toggle_mute_channel(),
             Command::ToggleChannelList => self.toggle_channel_list(),
             Command::OpenEditor => {
@@ -122,6 +124,13 @@ impl App {
     }
 
     pub async fn on_key(&mut self, key: KeyEvent) -> anyhow::Result<()> {
+        if self.stickers.is_shown && !self.is_help() {
+            match self.sticker_picker_command(&key) {
+                Some(command) => self.on_command(command).await?,
+                None => self.on_sticker_picker_key(key),
+            }
+            return Ok(());
+        }
         if key.code == KeyCode::Tab
             && !self.select_channel.is_shown
             && self.input.try_complete_emoji()
@@ -322,15 +331,7 @@ impl App {
         );
 
         let message_id = MessageId::new(channel_id, sent_message.arrived_at);
-        let tx = self.event_tx.clone();
-        tokio::spawn(async move {
-            if let Ok(result) = response.await {
-                tx.send(crate::event::Event::SentTextResult { message_id, result })
-                    .expect("event sender gone");
-            } else {
-                error!(?message_id, "response for sending message was lost");
-            }
-        });
+        self.await_sent_result(message_id, response);
 
         if let Some(id) = editing {
             self.store_edited_message(channel_id, id.arrived_at, sent_message);
@@ -341,6 +342,23 @@ impl App {
         self.reset_message_selection();
         self.reset_unread_messages();
         self.bubble_up_channel(channel_id);
+    }
+
+    /// Reports the result of sending the message as an event
+    pub(super) fn await_sent_result(
+        &self,
+        message_id: MessageId,
+        response: oneshot::Receiver<anyhow::Result<()>>,
+    ) {
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            if let Ok(result) = response.await {
+                tx.send(crate::event::Event::SentTextResult { message_id, result })
+                    .expect("event sender gone");
+            } else {
+                error!(?message_id, "response for sending message was lost");
+            }
+        });
     }
 
     pub fn copy_selection(&mut self) {

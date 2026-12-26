@@ -27,6 +27,7 @@ use crate::command::{Command, WindowMode};
 use crate::cursor::Cursor;
 use crate::data::{AssociatedValue, Message};
 use crate::receipt::{Receipt, ReceiptEvent};
+use crate::signal::Sticker;
 use crate::storage::MessageId;
 use crate::util::utc_timestamp_msec_to_local;
 
@@ -200,7 +201,100 @@ fn wrap(text: &str, mut cursor: Cursor, width: usize) -> (String, Cursor, usize)
     (res, cursor, line + 1)
 }
 
+fn draw_sticker_picker(f: &mut Frame, app: &mut App, area: Rect) {
+    // size of a sticker with the frame around the selected one
+    const TILE_WIDTH: u16 = 14;
+    const TILE_HEIGHT: u16 = 7;
+
+    let chunks = Layout::vertical([Constraint::Min(0), Constraint::Length(3)]).split(area);
+    let grid = Block::bordered().inner(chunks[0]);
+    let columns = usize::from(grid.width / TILE_WIDTH);
+    let rows = usize::from(grid.height / TILE_HEIGHT);
+    let visible = app.stickers.layout(columns, rows);
+    let selected = app.stickers.selected_index();
+
+    let title = match app.stickers.matches().nth(selected) {
+        Some((pack, sticker)) => {
+            let emoji = sticker.emoji.as_deref().unwrap_or_default();
+            format!("Stickers: {} {emoji}", pack.title)
+        }
+        None => "Stickers".to_string(),
+    };
+    f.render_widget(Block::bordered().title(title), chunks[0]);
+
+    let note = if columns == 0 || rows == 0 {
+        Some("The window is too small for stickers")
+    } else if !app.stickers.is_loaded {
+        Some("Loading stickers...")
+    } else if !app.stickers.has_packs() {
+        Some(
+            "No sticker packs are installed yet. gurk has asked your phone for its packs; \
+             they appear here when they are downloaded.",
+        )
+    } else if visible.is_empty() {
+        Some("No sticker matches the search")
+    } else {
+        None
+    };
+    if let Some(note) = note {
+        let note = Paragraph::new(note).wrap(Wrap { trim: true }).centered();
+        f.render_widget(note, grid);
+    } else {
+        let stickers: Vec<_> = app
+            .stickers
+            .matches()
+            .skip(visible.start)
+            .take(visible.len())
+            .map(|(_, sticker)| {
+                let text = Sticker::text(sticker.emoji.as_deref());
+                (sticker.image.filename.clone(), text)
+            })
+            .collect();
+        for (idx, (path, text)) in stickers.into_iter().enumerate() {
+            let tile = Rect::new(
+                grid.x + (idx % columns) as u16 * TILE_WIDTH,
+                grid.y + (idx / columns) as u16 * TILE_HEIGHT,
+                TILE_WIDTH,
+                TILE_HEIGHT,
+            );
+            let frame = Block::bordered().border_style(Style::default().fg(Color::Yellow));
+            let inner = frame.inner(tile);
+            if visible.start + idx == selected {
+                f.render_widget(frame, tile);
+            }
+            if let Some(size) = app.images.size(&path, inner.width, inner.height) {
+                let image_area = Rect::new(
+                    inner.x + (inner.width - size.width) / 2,
+                    inner.y + (inner.height - size.height) / 2,
+                    size.width,
+                    size.height,
+                );
+                app.images.render(f, &path, size, image_area);
+            } else {
+                let line = Rect::new(inner.x, inner.y + inner.height / 2, inner.width, 1);
+                f.render_widget(Paragraph::new(text).centered(), line);
+            }
+        }
+    }
+    app.images.finish_frame();
+
+    let input = &app.stickers.input;
+    f.render_widget(
+        Paragraph::new(input.data.as_str())
+            .block(Block::bordered().title("Search by emoji or sticker pack")),
+        chunks[1],
+    );
+    f.set_cursor_position((
+        chunks[1].x + input.cursor.col as u16 + 1, // +1 for frame
+        chunks[1].y + 1,
+    ));
+}
+
 fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
+    if app.stickers.is_shown {
+        return draw_sticker_picker(f, app, area);
+    }
+
     let text_width = area.width.saturating_sub(2) as usize;
     let (wrapped_input, cursor, num_input_lines) =
         wrap(&app.input.data, app.input.cursor.clone(), text_width);
@@ -1767,6 +1861,40 @@ mod image_tests {
     use crate::signal::Attachment;
 
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_sticker_picker() {
+        let (mut app, _events, _sent_messages) = test_app().await;
+        app.set_image_picker(Picker::halfblocks());
+        app.stickers.open();
+        let draw_text = |app: &mut App, width, height| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|f| draw(f, app)).unwrap();
+            terminal.backend().to_string()
+        };
+        assert!(draw_text(&mut app, 100, 30).contains("Loading stickers"));
+
+        let pack = crate::stickers::tests::pack("Cats", &["👋", "😀", "🎉"]);
+        app.stickers.update(crate::signal::InstalledStickers {
+            ids: vec![pack.id.clone()],
+            new_pack: Some(pack),
+        });
+        app.stickers.select(crate::stickers::Move::Right);
+        // the images do not exist, so the emojis are drawn instead
+        let text = draw_text(&mut app, 100, 30);
+        for expected in ["Stickers: Cats 😀", "<👋>", "<😀>", "<🎉>", "Search by"] {
+            assert!(text.contains(expected), "{expected} in:\n{text}");
+        }
+        assert!(!text.contains("First message"));
+
+        app.stickers.input.data = "nothing".to_string();
+        assert!(draw_text(&mut app, 100, 30).contains("No sticker matches"));
+        // no panic in any size
+        app.stickers.input.data = String::new();
+        for (width, height) in [(1, 1), (10, 4), (30, 9), (40, 12), (41, 13)] {
+            draw_text(&mut app, width, height);
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_inline_image_below_message_text() {

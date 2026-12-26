@@ -2,6 +2,7 @@ mod attachment;
 mod r#impl;
 mod local_pool;
 mod manager;
+mod sticker;
 pub mod test;
 
 use std::path::Path;
@@ -19,7 +20,9 @@ use crate::{config::Config, passphrase::Passphrase};
 
 use self::r#impl::PresageManager;
 pub use self::local_pool::LocalPool;
-pub use self::manager::{Attachment, ResolvedGroup, SignalManager};
+pub use self::manager::{
+    Attachment, InstalledStickers, ResolvedGroup, SignalManager, Sticker, StickerPack,
+};
 
 // TODO: these should be either re-exported from presage/libsignal-service
 const PROFILE_KEY_LEN: usize = 32;

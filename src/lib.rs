@@ -19,6 +19,7 @@ pub mod passphrase;
 pub mod receipt;
 pub mod shortcuts;
 pub mod signal;
+pub(crate) mod stickers;
 pub mod storage;
 pub mod ui;
 pub mod util;

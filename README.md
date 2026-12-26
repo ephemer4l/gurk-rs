@@ -118,6 +118,8 @@ libraries that are not available on crates.io.
   * `ctrl+k / Down` Select next channel.
   * `ctrl+p` Open / close channel selection popup.
   * `alt+m` Toggle mute for the selected channel (silences notifications; muted channels are marked with `[M]`).
+* Stickers
+  * `alt+s` Open / close the stickers.
 * Audio
   * `alt+p` Play / pause audio of selected message, or what was played last.
 * Clipboard
@@ -137,6 +139,12 @@ Image attachments and stickers are shown below their message in terminals suppor
 protocol (Kitty, Ghostty, WezTerm, iTerm2, Sixel), and as colored blocks elsewhere. The maximum height
 of an image in lines is configured with `image_height` in `gurk.toml` (default `10`); `image_height =
 0` disables inline images, and only the emoji of a sticker is shown then.
+
+## Stickers
+
+`alt+s` shows the stickers of the packs that are installed on your phone. Select one with the arrow
+keys and send it with `enter`, or `esc` to close them. Typing searches for an emoji, e.g. `wave`, or for
+the title of a pack. If a message is selected, the sticker is a reply to it.
 
 ## Audio
 
@@ -222,6 +230,7 @@ delete_message
 open_url
 open_file
 toggle_audio
+toggle_stickers
 toggle_mute_channel
 ```
 
