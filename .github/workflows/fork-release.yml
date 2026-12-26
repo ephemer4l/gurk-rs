@@ -1,6 +1,9 @@
-# Releases this fork: every push to main is tested, built with audio for x86-64 Linux and published
-# as v<version of gurk>-fork.<number>. This includes syncing the fork with upstream. The workflow in
-# publish.yml is the one of upstream; it runs for version tags that are pushed by hand.
+# Releases this fork: every push to main is tested, built with audio for x86-64 Linux with musl and
+# published as v<version of gurk>-fork.<number>. This includes syncing the fork with upstream. The
+# workflow in publish.yml is the one of upstream; it runs for version tags that are pushed by hand.
+#
+# Unlike the musl build of upstream, this one is linked dynamically: a static binary cannot load ALSA,
+# and torsocks has no effect on it.
 name: fork release
 
 on:
@@ -20,12 +23,12 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
-  ARCHIVE: gurk-x86_64-unknown-linux-gnu.tar.gz
+  TARGET: x86_64-unknown-linux-musl
+  ARCHIVE: gurk-x86_64-unknown-linux-musl.tar.gz
 
 jobs:
   build:
     if: github.repository != 'boxdot/gurk-rs' && github.ref == 'refs/heads/main'
-    # not ubuntu-latest: the binary does not run with a glibc older than the one here
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -38,6 +41,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
         with:
           toolchain: stable
+          targets: ${{ env.TARGET }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: set version
         id: version
@@ -48,11 +52,40 @@ jobs:
           cargo update --workspace
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: cargo test --locked --features audio
-      - run: cargo build --locked --release --features audio
+      # Zig comes with a C compiler and a linker for musl.
+      - name: install zig
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          cat > "$RUNNER_TEMP/zig.txt" <<'EOF'
+          ziglang==0.17.1 --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54
+          cargo-zigbuild==0.25.1 --hash=sha256:629980ec64a07528b21e0493efe88780fe7faec40a473e25fcbfcff65261b76d
+          EOF
+          "$RUNNER_TEMP/zig/bin/pip" install --require-hashes -r "$RUNNER_TEMP/zig.txt"
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      # Linking needs only the names in the library, so the one for glibc will do. But the linker must not
+      # see the other libraries in its directory.
+      - name: prepare ALSA for linking
+        run: |
+          mkdir "$RUNNER_TEMP/alsa"
+          ln -s "$(pkg-config --variable=libdir alsa)/libasound.so.2" "$RUNNER_TEMP/alsa/libasound.so"
+          {
+            echo "Name: alsa"
+            echo "Description: ALSA, only for linking"
+            echo "Version: $(pkg-config --modversion alsa)"
+            echo "Libs: -L$RUNNER_TEMP/alsa -lasound"
+          } > "$RUNNER_TEMP/alsa/alsa.pc"
+      - name: build
+        env:
+          PKG_CONFIG_ALLOW_CROSS: 1
+          PKG_CONFIG_LIBDIR: ${{ runner.temp }}/alsa
+          RUSTFLAGS: -Ctarget-feature=-crt-static
+        run: cargo zigbuild --locked --release --features audio --target "$TARGET"
       - name: archive
         run: |
-          target/release/gurk --version
-          tar czf "$ARCHIVE" -C target/release gurk
+          gurk="target/$TARGET/release/gurk"
+          readelf --program-headers "$gurk" | grep 'interpreter: /lib/ld-musl-x86_64.so.1'
+          readelf --dynamic "$gurk" | grep NEEDED
+          tar czf "$ARCHIVE" -C "$(dirname "$gurk")" gurk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.ARCHIVE }}
